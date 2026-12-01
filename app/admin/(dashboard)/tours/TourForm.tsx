@@ -7,22 +7,43 @@ import { upload } from "@vercel/blob/client";
 import { deleteImageAction } from "../../upload";
 import MediaLibraryModal from "./MediaLibraryModal";
 
-const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
-const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
+const ALLOWED_IMAGE_TYPES = [
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+];
+const ALLOWED_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif", "avif"]);
+const MAX_IMAGE_SIZE_BYTES = 25 * 1024 * 1024; // 25MB
+
+function getSafeExtension(filename: string): string {
+  const ext = filename.split(".").pop()?.toLowerCase() || "";
+  return ALLOWED_EXTENSIONS.has(ext) ? ext : "webp";
+}
 
 async function uploadFileToBlob(file: File): Promise<string> {
-  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
-    throw new Error("Invalid file type. Only JPEG, PNG, WEBP, and GIF are allowed.");
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  const isValidType =
+    (file.type && ALLOWED_IMAGE_TYPES.includes(file.type.toLowerCase())) ||
+    ALLOWED_EXTENSIONS.has(ext);
+
+  if (!isValidType) {
+    throw new Error(
+      `Invalid file type for "${file.name}". Only JPEG, PNG, WEBP, AVIF, and GIF are allowed.`,
+    );
   }
   if (file.size > MAX_IMAGE_SIZE_BYTES) {
-    throw new Error("File exceeds 10MB size limit.");
+    throw new Error(`"${file.name}" exceeds the 25MB size limit.`);
   }
 
-  const ext = file.name.split(".").pop() || "webp";
-  const filename = `${crypto.randomUUID()}.${ext}`;
+  const safeExt = getSafeExtension(file.name);
+  const filename = `${crypto.randomUUID()}.${safeExt}`;
   const blob = await upload(filename, file, {
     access: "public",
     handleUploadUrl: "/api/upload",
+    multipart: file.size > 4 * 1024 * 1024,
   });
   return blob.url;
 }
@@ -165,6 +186,10 @@ export default function TourForm({ initialData }: TourFormProps) {
   // --- Upload State & Handlers ---
   const [isUploadingBanner, setIsUploadingBanner] = useState(false);
   const [isUploadingGallery, setIsUploadingGallery] = useState(false);
+  const [galleryUploadProgress, setGalleryUploadProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [isDragActiveBanner, setIsDragActiveBanner] = useState(false);
   const [isDragActiveGallery, setIsDragActiveGallery] = useState(false);
   const [mediaPickerMode, setMediaPickerMode] = useState<
@@ -216,18 +241,32 @@ export default function TourForm({ initialData }: TourFormProps) {
     if (files.length === 0) return;
 
     setIsUploadingGallery(true);
+    setGalleryUploadProgress({ done: 0, total: files.length });
     setError(null);
 
-    for (const file of files) {
+    const errors: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
       try {
         const url = await uploadFileToBlob(file);
         setGallery((prev) => [...prev, url]);
       } catch (err) {
         console.error(err);
-        setError(err instanceof Error ? err.message : `An unexpected error occurred during upload for ${file.name}`);
+        errors.push(
+          err instanceof Error
+            ? err.message
+            : `Failed to upload ${file.name}`,
+        );
+      } finally {
+        setGalleryUploadProgress({ done: i + 1, total: files.length });
       }
     }
+
+    if (errors.length > 0) {
+      setError(errors.join(" "));
+    }
     setIsUploadingGallery(false);
+    setGalleryUploadProgress(null);
   };
 
   const handleDragGallery = (e: React.DragEvent) => {
@@ -960,6 +999,12 @@ export default function TourForm({ initialData }: TourFormProps) {
               Cover and Gallery Image Assets
             </h3>
 
+            {error && (
+              <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-sm">
+                {error}
+              </div>
+            )}
+
             {/* 1. Cover Banner Upload & Drag-and-Drop */}
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-3">
@@ -1002,6 +1047,14 @@ export default function TourForm({ initialData }: TourFormProps) {
                       <span className="text-xs font-bold uppercase tracking-wider">Change Cover Image</span>
                       <span className="text-[10px] text-gray-300">Drag and drop a new file or click here to browse</span>
                     </div>
+                    {isUploadingBanner && (
+                      <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-2 text-white z-10">
+                        <div className="w-8 h-8 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                        <span className="text-xs font-bold uppercase tracking-wider">
+                          Uploading cover banner...
+                        </span>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="text-center p-6 space-y-3">
@@ -1018,7 +1071,7 @@ export default function TourForm({ initialData }: TourFormProps) {
                             Drag and Drop Cover Banner Here
                           </span>
                           <span className="text-[10px] text-gray-400 block font-medium">
-                            Supported: JPEG, PNG, WEBP, GIF (Max 10MB)
+                            Supported: JPEG, PNG, WEBP, AVIF, GIF (Max 25MB)
                           </span>
                         </div>
                         <span className="inline-block px-4 py-2 border border-gray-200 bg-white text-[10px] font-bold uppercase tracking-wider text-gray-600 rounded-sm shadow-sm">
@@ -1076,7 +1129,11 @@ export default function TourForm({ initialData }: TourFormProps) {
                   {isUploadingGallery ? (
                     <div className="space-y-2">
                       <div className="w-8 h-8 border-2 border-gray-300 border-t-[#1E2E22] rounded-full animate-spin mx-auto" />
-                      <span className="text-xs font-bold uppercase tracking-wider text-gray-500 block">Uploading gallery photos...</span>
+                      <span className="text-xs font-bold uppercase tracking-wider text-gray-500 block">
+                        {galleryUploadProgress
+                          ? `Uploading ${galleryUploadProgress.done} of ${galleryUploadProgress.total} photos...`
+                          : "Uploading gallery photos..."}
+                      </span>
                     </div>
                   ) : (
                     <>
